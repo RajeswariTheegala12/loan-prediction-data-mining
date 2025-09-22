@@ -1,0 +1,417 @@
+---
+title: "ML Techniques"
+author: "Rajeswari Theegala"
+date: "2024-05-08"
+output:
+  word_document: default
+  html_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+# Data Exploration and Preprocessing
+
+```{r}
+library(ggplot2)
+library(randomForest)
+library(dplyr)
+library(esquisse)
+library(caret)
+library(glmnet)
+library(pls)
+```
+
+**Loading Train and Test Dataset**
+
+```{r}
+train_data=read.csv("train_v3.csv")
+test_data = read.csv("test__no_lossv3.csv")
+
+```
+
+**Creating Default Flag**
+
+```{r}
+train_data$default_flag = factor(ifelse(train_data$loss > 0, 1, 0))
+
+train_data$loss = (train_data$loss / 100)
+```
+
+**Checking Missing Values for Col and Row**
+
+```{r}
+missing_data = colMeans(is.na(train_data))
+print(paste0("Maximum missing col data percentage: ", round(max(missing_data) * 100, 2), "%"))
+
+missing_data = rowMeans(is.na(train_data))
+print(paste0("Maximum missing row data percentage: ", round(max(missing_data) * 100, 2), "%"))
+```
+
+**Plotting Default VS Non Default**
+
+```{r}
+
+ggplot(train_data, aes(x = factor(default_flag), fill = factor(default_flag))) +
+geom_bar(position = "dodge") +
+scale_fill_manual(values = c("#4285F4", "#EA4335")) +
+labs(title = "Distribution of Default vs Non Default", x = "", y = "Count") +
+theme_minimal() +
+theme(legend.position = "none")
+```
+
+
+**Checking and Removing Non Zero Variance**
+
+```{r}
+check_zero_var = nearZeroVar(train_data[ ,-c(763,764)])
+
+removed_zero_var = train_data[, -check_zero_var]
+
+processed_data = preProcess(removed_zero_var[ ,-c(739,740)], method = c("corr", "medianImpute"))
+
+predict_train = predict(processed_data, removed_zero_var)
+```
+
+# Classification Model to Predict Default
+
+**Lasso Model**
+
+
+```{r}
+set.seed(1999)
+
+vector_factor = as.vector(as.factor(predict_train$default_flag))
+
+predict_matrix = data.matrix(predict_train[,-c(247,248)])
+
+model_lasso= cv.glmnet(predict_matrix, vector_factor, alpha = 1,  preProcess = c("center", "scale"), family = "binomial", nfolds = 10, type.measure = "auc")
+
+plot(model_lasso)
+
+model_lasso$lambda.min
+```
+
+**Convert Coef in Lasso Model**
+
+
+```{r}
+model_lasso_coef = coef(model_lasso, s= "lambda.min")
+
+model_coef_frame= data.frame(name = model_lasso_coef@Dimnames[[1]][model_lasso_coef@i + 1], coefficient = model_lasso_coef@x)
+
+model_coef_frame$coefficient = abs(model_coef_frame$coefficient)
+
+model_coef_frame[order(model_coef_frame$coefficient, decreasing = TRUE), ]
+
+model_coef_frame= model_coef_frame[-1, ]
+
+model_coef_frame= as.vector(model_coef_frame$name)
+
+model_coef_frame= c(model_coef_frame,"default_flag")
+
+train_lasso=select(predict_train, model_coef_frame)
+
+
+```
+
+
+
+
+
+**PCA for Lasso Model**
+
+
+```{r}
+model_lasso_pca = preProcess(train_lasso[,-c(181)], method = c("center", "scale", "pca"), thresh = 0.80)
+
+model_lasso_pca_predict= predict(model_lasso_pca, train_lasso)
+
+model_lasso_pca
+
+```
+
+**Adding Default to Lasso**
+
+```{r}
+model_lasso_pca_predict$default_flag = train_lasso$default_flag
+```
+
+**Creating Train and Validate data from PCA**
+
+```{r}
+set.seed(1999)
+
+model_lasso_pca_index = createDataPartition(model_lasso_pca_predict$default_flag, p = 0.80, list = FALSE)
+
+model_lasso_pca_train = model_lasso_pca_predict[model_lasso_pca_index, ]
+model_lasso_pca_validate = model_lasso_pca_predict[-model_lasso_pca_index, ] 
+
+```
+
+**Default to Factor**
+
+```{r}
+model_lasso_pca_train$default_flag = as.factor(model_lasso_pca_train$default_flag)
+model_lasso_pca_validate$default_flag = as.factor(model_lasso_pca_validate$default_flag)
+```
+
+**Running PCA Return**
+
+```{r}
+set.seed(1999)
+
+model_lasso_pca_return = randomForest(default_flag ~ ., data = model_lasso_pca_train, mtry = 5)
+
+print(model_lasso_pca_return)
+```
+
+
+**Creating PCA Matrix**
+
+```{r}
+model_lasso_pca_final = data.frame(actual = model_lasso_pca_validate$default_flag,predict(model_lasso_pca_return, newdata = model_lasso_pca_validate, type = "prob"))
+
+model_lasso_pca_final$predict = ifelse(model_lasso_pca_final$X0 > 0.60, 0, 1)
+
+matrix_pca = confusionMatrix(as.factor(model_lasso_pca_final$predict), as.factor(model_lasso_pca_final$actual),positive='1')
+
+matrix_pca
+```
+
+
+**Imputting Missing Values using Median**
+
+```{r}
+model_lasso_test_pca = preProcess(test_data, method = c("medianImpute"))
+
+model_lasso_test_pca_process= predict(model_lasso_test_pca, test_data)
+
+```
+
+**Selecting Attributes**
+
+```{r}
+model_lasso_test_pca_atr=select(model_lasso_test_pca_process, model_coef_frame[model_coef_frame!="default_flag"])
+```
+
+**Processing PCA to Match Train Model**
+
+```{r}
+
+set.seed(1999)
+model_lasso_test_pca_match_train = preProcess(model_lasso_test_pca_atr, method = c("center", "scale", "pca"), thresh = 0.80)
+
+model_lasso_test_pca_match_train_predict= predict(model_lasso_pca, model_lasso_test_pca_atr)
+
+set.seed(1999)
+
+model_lasso_test_pca_predict_train =data.frame(id=test_data$id,predict(model_lasso_pca_return, model_lasso_test_pca_match_train_predict, type = "prob"))
+
+threshold = 0.60
+
+model_lasso_test_pca_predict_train$predicted_default_flag = ifelse(model_lasso_test_pca_predict_train$X0 > threshold, 0, 1)
+
+```
+
+**Filtering the number default customers**
+
+```{r}
+model_lasso_test_pca_predict_train_filtered=model_lasso_test_pca_predict_train %>% filter(predicted_default_flag == 1)
+model_lasso_test_pca_predict_train_filtered
+```
+
+
+**Adding Predict Result to Original Data**
+
+```{r}
+bind_test_data=test_data
+bind_test_data$predictions = model_lasso_test_pca_predict_train$predicted_default_flag
+bind_test_data_filter= bind_test_data %>% filter(predictions==1)
+
+```
+
+
+# Regression Model
+
+
+**Loading Train Data**
+
+
+```{r}
+
+reload_train_data=read.csv("train_v3.csv")
+
+```
+
+**Filter Non Default**
+
+```{r}
+train_data_filter = reload_train_data %>% filter(loss!=0) 
+
+train_data_filter$loss= (train_data_filter$loss / 100)
+
+```
+
+**Removing Non Zero Using Corr and Median**
+
+```{r}
+check_zero_var_corr = nearZeroVar(train_data_filter[ ,-c(763)])
+
+train_model = train_data_filter[, -check_zero_var_corr]
+
+process_train_data = preProcess(train_model[ ,-c(748)], method = c("medianImpute", "corr"))
+
+
+predict_train_data = predict(process_train_data, train_model)
+```
+
+
+**Lasso Model**
+
+
+```{r}
+set.seed(1999)
+
+
+matrix_train_predict = as.matrix(predict_train_data[ ,-c(252)])
+
+
+vector_train = as.vector(predict_train_data$loss)
+
+
+model_lasso = cv.glmnet(matrix_train_predict, vector_train, alpha = 1, family = "gaussian", nfolds = 10, type.measure = "mse")
+
+plot(model_lasso)
+
+model_lasso$lambda.min
+```
+
+
+**Convert Coeff in Lasso Model**
+
+
+```{r}
+return_coef = coef(model_lasso, s= "lambda.min")
+
+return_coef= data.frame(name = return_coef@Dimnames[[1]][return_coef@i + 1], coefficient = return_coef@x)
+
+return_coef$coefficient = abs(return_coef$coefficient)
+
+return_coef[order(return_coef$coefficient, decreasing = TRUE), ]
+
+return_coef= return_coef[-1, ]
+
+return_coef= as.vector(return_coef$name)
+
+return_coef= c(return_coef, "loss")
+
+final_model=select(predict_train_data, return_coef)
+```
+
+
+**Final Model Data Partition**
+
+```{r}
+set.seed(1999)
+
+final_model_partition = createDataPartition(final_model$loss, p = 0.80, list = FALSE)
+
+final_model_train = final_model[final_model_partition, ]
+final_model_validate = final_model[-final_model_partition, ]
+```
+
+
+**Creating Ridge Model**
+
+```{r}
+final_model_train_matrix = as.matrix(final_model_train[ ,-c(121)])
+final_model_train_vector = as.vector(final_model_train$loss)
+
+model_ridge= cv.glmnet(final_model_train_matrix, final_model_train_vector, alpha = 0, family = "gaussian", nfolds = 10, type.measure = "mae")
+```
+
+**Plot Ridge Model**
+
+```{r}
+plot(model_ridge)
+
+model_ridge$lambda.min
+
+model_ridge_coef = coef(model_ridge, s = "lambda.min")
+```
+
+**validating Ridge Model using MAE**
+
+```{r}
+final_model_validate_matrix = as.matrix(final_model_validate[ ,-c(121)])
+final_model_validate_vector = as.vector(final_model_validate$loss)
+
+ridge_model_predict_loss = predict(model_ridge, s = model_ridge$lambda.min, newx = final_model_validate_matrix)
+
+
+ridge_model_predict_loss_mae = mean(abs((ridge_model_predict_loss - final_model_validate_vector)))
+ridge_model_predict_loss_mae_final = cbind(final_model_validate_vector,ridge_model_predict_loss)
+
+print(ridge_model_predict_loss_mae)
+```
+
+**Selecting Attributes**
+
+```{r}
+select_atr=select(bind_test_data_filter, return_coef[return_coef!="loss"])
+
+ncol(select_atr)
+```
+
+**Imputing Missing Values**
+
+```{r}
+set.seed(1999)
+select_atr_process = preProcess(select_atr, method = c("medianImpute"))
+
+select_atr_predict = predict(select_atr_process, select_atr)
+
+ncol(select_atr_predict)
+```
+
+**Matching Missing Columns and Adding Column**
+
+```{r}
+
+select_atr_predict = predict(select_atr_process, select_atr)
+missing_vars = setdiff(names(final_model_train), names(select_atr_predict))
+
+for(var in missing_vars) {
+  select_atr_predict[[var]] = 0  
+}
+
+print(ncol(select_atr_predict))
+
+```
+
+**Predicting Loss for Ridge Model**
+
+```{r}
+
+model_ridge_loss=as.data.frame(round(abs(predict(model_ridge, s = model_ridge$lambda.min, newx = as.matrix(select_atr_predict)))*100))
+```
+
+# Prediction File
+
+**Adding Prediction to a file**
+
+
+```{r}
+default_loss = cbind.data.frame(model_lasso_test_pca_predict_train_filtered, model_ridge_loss)
+
+join_loss_predict = left_join(model_lasso_test_pca_predict_train,default_loss,by='id')
+
+join_loss_predict$loss = ifelse(join_loss_predict$predicted_default_flag.x==0,0,join_loss_predict$s1)
+
+final_predicted_file=data.frame(id=join_loss_predict$id,loss=join_loss_predict$loss)
+
+write.csv(final_predicted_file, "Prediction_File.csv")
+```
+
